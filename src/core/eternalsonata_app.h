@@ -12,8 +12,10 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
+#include <thread>
 
 #include <imgui.h>
 #include <rex/cvar.h>
@@ -177,6 +179,22 @@ class EternalsonataApp : public rex::ReXApp {
     }
     if (eternalsonata::RequestIntroQuit())
       return false;
+#if REX_PLATFORM_WIN32 && ES_DISCORD_RPC
+    // An accepted window close goes through ReXApp::OnClosing and _Exit.
+    // That skips OnShutdown. Join the presence worker before the runtime
+    // DLL unloads, even when activity reporting is disabled in settings.
+    // Its IPC calls are synchronous. A stalled client must not hold the
+    // window open indefinitely. The task owns no application references.
+    std::packaged_task<void()> stop([] { rex::discord_rpc::Stop(); });
+    auto finished = stop.get_future();
+    std::thread worker(std::move(stop));
+    if (finished.wait_for(std::chrono::milliseconds(1200)) == std::future_status::ready) {
+      worker.join();
+    } else {
+      REXLOG_WARN("Presence cleanup timed out, continuing the normal close");
+      worker.detach();
+    }
+#endif
     return true;
   }
 
